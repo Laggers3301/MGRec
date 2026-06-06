@@ -31,6 +31,7 @@ data/processed/
 checkpoints/
 logs/
 wandb/
+output/
 *.pt
 best_*.pt
 
