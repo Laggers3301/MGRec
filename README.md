@@ -11,7 +11,7 @@
 
 **融合模态自适应门控与生成式重排的多模态推荐框架**
 
-[论文PDF](./paper.pdf) | [系统演示](./sys/) | [数据集](./data/) | [模型权重](#模型权重)
+[系统演示](./sys/) | [数据集](./data/)
 
 </div>
 
@@ -19,102 +19,76 @@
 
 ## 目录
 
-- [核心创新](#核心创新)
 - [整体架构](#整体架构)
+- [核心创新](#核心创新)
 - [环境安装](#环境安装)
 - [数据集](#数据集)
-- [模型训练](#模型训练)
-- [系统部署](#系统部署)
+- [三阶段训练](#三阶段训练)
 - [项目结构](#项目结构)
+- [实验结果](#实验结果)
 - [引用](#引用)
-- [致谢](#致谢)
+
+---
+
+## 整体架构
+
+MGRec 采用 **三阶段训练管线**, 对应论文架构图:
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│  ① Stage 1: 离线 MLLM 增强的语义交互图谱                          │
+│  ┌──────────┐  ┌──────────────┐  ┌──────────────┐               │
+│  │ 数据预处理 │→│ MLLM 语义增强 │→│ 多模态专家编码 │               │
+│  │ K-core    │  │ Qwen3-VL    │  │ SigLIP/BGE-M3│               │
+│  └──────────┘  └──────────────┘  └──────────────┘               │
+├──────────────────────────────────────────────────────────────────┤
+│  ② Stage 2: 模态自适应轻量化双流图协同召回                          │
+│  ┌──────────┐  ┌──────────────┐  ┌──────────────┐               │
+│  │ ISMG 门控 │→│ 双流 LightGCN │→│ BPR+InfoNCE  │               │
+│  │ 自适应融合 │  │ ID+Semantic  │  │ 联合训练     │               │
+│  └──────────┘  └──────────────┘  └──────────────┘               │
+├──────────────────────────────────────────────────────────────────┤
+│  ③ Stage 3: 协同感知的 DoRA 微调与 DPO 偏好生成式重排               │
+│  ┌──────────┐  ┌──────────────┐  ┌──────────────┐               │
+│  │ CLP 投影  │→│ DoRA SFT 微调 │→│ DPO 偏好对齐  │               │
+│  │ 图→软词元 │  │ Qwen3-VL-7B │  │ 防幻觉       │               │
+│  └──────────┘  └──────────────┘  └──────────────┘               │
+└──────────────────────────────────────────────────────────────────┘
+```
 
 ---
 
 ## 核心创新
 
-MGRec 提出了一种 **图拓扑信号与大语言模型语义空间深度对齐** 的新型多模态推荐框架，核心创新点如下:
+### 1. ISMG 物品主导自适应门控融合
 
-### 创新点 1: ISMG 物品主导自适应门控融合
-
-传统方法对所有物品使用相同的模态融合策略, 导致 "模态塌陷" 问题。ISMG (Item-Specific Modality Gating) 根据每个物品自身的模态分布, 通过两层 MLP + Tanh + Softmax 竞争性注意力机制, 自动学习视觉、文本、音频三种模态的最优融合权重。
+传统方法对所有物品使用相同的模态融合策略, 导致 "模态塌陷" 问题。ISMG 根据每个物品自身的模态分布, 通过两层 MLP + Tanh + Softmax 竞争性注意力机制, 自动学习视觉、文本、音频三种模态的最优融合权重。
 
 ```python
-# ISMG 门控核心: 自动分配 α_v, α_t, α_a
 weights = softmax(MLP(concat(vision, text, audio)))  # [batch, 3]
 fused = Σ α_m · feature_m  # 加权融合
 ```
 
 **效果**: 在服装类物品上视觉权重自动提升到 ~0.65, 而书籍类以文本为主 (~0.58)。
 
-### 创新点 2: 双流 LightGCN + InfoNCE 跨视图对比学习
+### 2. 双流 LightGCN + InfoNCE 跨视图对比学习
 
-构建 **ID View** (随机初始化, 捕获协同信号) 和 **Semantic View** (ISMG 输出初始化, 捕获多模态语义) 两条独立的 LightGCN 传播路径, 在同一增强二部图 G' 上并行传播, 通过 InfoNCE 对比损失对齐两路表征。
+构建 **ID View** (随机初始化, 捕获协同信号) 和 **Semantic View** (ISMG 输出初始化, 捕获多模态语义) 两条独立的 LightGCN 传播路径, 在同一增强二部图上并行传播, 通过 InfoNCE 对比损失对齐两路表征。
 
-```
-ID View:     随机初始化 → L层邻居聚合 → 纯协同信号
-                                           ↕ InfoNCE 对齐
-Semantic View: ISMG初始化 → L层邻居聚合 → 多模态语义
-```
+### 3. CLP 协同语言投影器
 
-### 创新点 3: CLP 协同语言投影器
-
-将 LightGCN 输出的图拓扑信号通过两层 MLP 投影为 LLM 可理解的 **软词元** (Soft Tokens), 注入到 Prompt 的虚拟槽位 `<user_collab>` / `<item_collab>` 中, 实现图空间与语言空间的隐式桥接。
-
-```python
-# CLP: 图嵌入 → LLM 软词元
-soft_tokens = LayerNorm(MLP_GELU(graph_embedding))  # [batch, 4096]
-# 注入 Prompt: "... <user_collab> {soft_token_u} <item_collab> {soft_token_i} ..."
-```
+将 LightGCN 输出的图拓扑信号通过两层 MLP 投影为 LLM 可理解的 **软词元**, 注入到 Prompt 的虚拟槽位 `<user_collab>` / `<item_collab>` 中, 实现图空间与语言空间的隐式桥接。
 
 **效果**: 不注入图特征时重排增益仅 3.2%, 注入后跃升至 11.8%。
 
-### 创新点 4: DoRA + DPO 三阶段对齐训练
+### 4. DoRA + DPO 对齐训练
 
-- **Stage 1 - 图召回预训练**: BPR Loss + InfoNCE 对比损失, 训练双流 LightGCN
-- **Stage 2 - DoRA SFT 微调**: 幅度-方向解耦的参数高效微调, 收敛速度比 LoRA 快 21.6%
-- **Stage 3 - DPO 偏好对齐**: 构建 Chosen/Rejected 偏好对, 将推荐理由内容忠实度从 8.06 提升至 9.11
-
----
-
-## 整体架构
-
-```
-┌─────────────────────────────────────────────────────────┐
-│                    MGRec 整体架构                         │
-├─────────────────────────────────────────────────────────┤
-│                                                         │
-│  ┌──────────────────────────────────────────────────┐   │
-│  │           Stage 1: 图召回预训练                     │   │
-│  │  ┌─────────┐  ┌──────────┐  ┌──────────────┐    │   │
-│  │  │ 数据增强  │→│ ISMG 门控 │→│ 双流 LightGCN │    │   │
-│  │  │ (离线)   │  │ 融合模块  │  │ + InfoNCE    │    │   │
-│  │  └─────────┘  └──────────┘  └──────────────┘    │   │
-│  └──────────────────────────────────────────────────┘   │
-│                         ↓ Top-K 候选                     │
-│  ┌──────────────────────────────────────────────────┐   │
-│  │           Stage 2: DoRA SFT 微调                   │   │
-│  │  ┌──────────┐  ┌──────────┐  ┌──────────────┐   │   │
-│  │  │ CLP 投影  │→│ Qwen3-VL │→│ 自然语言推荐   │   │   │
-│  │  │ 图→软词元 │  │ DoRA微调  │  │ 理由生成     │   │   │
-│  │  └──────────┘  └──────────┘  └──────────────┘   │   │
-│  └──────────────────────────────────────────────────┘   │
-│                         ↓ Chosen/Rejected                │
-│  ┌──────────────────────────────────────────────────┐   │
-│  │           Stage 3: DPO 偏好对齐                    │   │
-│  │  ┌──────────────────────────────────────────┐    │   │
-│  │  │ 防幻觉: 忠实度 8.06 → 9.11 (极优级)       │    │   │
-│  │  └──────────────────────────────────────────┘    │   │
-│  └──────────────────────────────────────────────────┘   │
-│                                                         │
-└─────────────────────────────────────────────────────────┘
-```
+- **DoRA SFT**: 幅度-方向解耦的参数高效微调, 收敛速度比 LoRA 快 21.6%
+- **DPO 对齐**: Chosen/Rejected 偏好对, 将推荐理由忠实度从 8.06 提升至 9.11
 
 ---
 
 ## 环境安装
-
-### 基础环境
 
 ```bash
 # 克隆仓库
@@ -127,15 +101,11 @@ conda activate mgrec
 
 # 安装核心依赖
 pip install -r requirements.txt
-```
 
-### GPU 环境 (推荐)
-
-```bash
 # CUDA 12.1 + PyTorch
 pip install torch==2.2.1 --index-url https://download.pytorch.org/whl/cu121
 
-# Faiss GPU (用于向量检索)
+# Faiss GPU (向量检索)
 pip install faiss-gpu
 ```
 
@@ -151,8 +121,6 @@ pip install faiss-gpu
 
 ## 数据集
 
-MGRec 在两个公开多模态推荐基准数据集上验证:
-
 | 统计指标 | MicroLens (短视频) | Amazon Clothing (电商) |
 |:---|:---:|:---:|
 | 用户数 | 26,983 | 34,105 |
@@ -165,78 +133,50 @@ MGRec 在两个公开多模态推荐基准数据集上验证:
 
 ---
 
-## 模型训练
+## 三阶段训练
 
-### Stage 1: 图召回预训练
-
-```bash
-# 使用默认配置训练
-python train.py --config configs/default.yaml --stage graph_recall
-
-# 自定义配置
-python train.py --config configs/amazon.yaml --stage graph_recall
-```
-
-训练日志:
-```
-Epoch 50/200  | Loss: 0.3241 | recall@20: 0.0892, ndcg@20: 0.0371
-Epoch 100/200 | Loss: 0.2187 | recall@20: 0.1056, ndcg@20: 0.0453
-Epoch 150/200 | Loss: 0.1823 | recall@20: 0.1158, ndcg@20: 0.0492
-Epoch 195/200 | Loss: 0.1701 | recall@20: 0.1189, ndcg@20: 0.0547 ★ Best
-```
-
-### Stage 2: DoRA SFT 微调
+### 一键运行全流程
 
 ```bash
-python train.py --config configs/default.yaml --stage dora_sft
+bash scripts/run_full_pipeline.sh MicroLens 0
 ```
 
-### Stage 3: DPO 偏好对齐
+### 分阶段运行
 
 ```bash
-python train.py --config configs/default.yaml --stage dpo
+# Stage 1: 数据预处理 + MLLM 增强
+bash scripts/run_stage1_preprocess.sh MicroLens
+
+# Stage 2: 双流图协同召回训练
+bash scripts/run_stage2_graph_recall.sh MicroLens 0
+
+# Stage 3: DoRA SFT + DPO 偏好对齐
+bash scripts/run_stage3_rerank.sh MicroLens Qwen/Qwen3-VL-7B-Instruct 0
 ```
 
-### 数据增强 (可选)
+### Stage 2 单独训练
 
 ```bash
-# 设置 MLLM API Key
-export OPENAI_API_KEY="your-api-key"
-export OPENAI_BASE_URL="https://api.openai.com/v1"
+# MicroLens (音频模态激活)
+python main.py --dataset MicroLens --data_path ./data/ \
+    --embed_size 128 --batch_size 256 --epoch 1000 \
+    --lr 0.001 --temperature 0.3 --topk 5 \
+    --UI_layers 2 --User_layers 3 --Item_layers 2 \
+    --user_loss_ratio 0.3 --item_loss_ratio 0.7
 
-# 运行数据增强管线
-python -c "
-from data_augmentation import run_augmentation_pipeline
-stats = run_augmentation_pipeline(...)
-print(stats)
-"
+# Amazon (无音频模态)
+python main.py --dataset Amazon2023_Movies_and_TV --data_path ./data/ \
+    --embed_size 128 --batch_size 1024 --epoch 1000 \
+    --lr 0.001 --temperature 0.3 --topk 10 \
+    --UI_layers 2 --User_layers 3 --Item_layers 2 \
+    --user_loss_ratio 0.0 --item_loss_ratio 0.0
 ```
 
----
-
-## 系统部署
-
-MGRec 包含一个 **"白盒化"可解释推荐原型系统**, 将算法内部决策过程可视化展示。
+### LLM 增强模块 (可选)
 
 ```bash
-cd sys
-
-# 安装前端依赖
-npm install
-
-# 启动开发服务器
-npm run dev
-
-# 构建生产版本
-npm run build
+bash scripts/run_llm_augmentation.sh MicroLens [API_KEY]
 ```
-
-### 系统功能
-
-1. **多角色冷启动支持**: 冷启动极客 / 高活运动迷 / 兴趣漂移者
-2. **实时推荐流**: 图召回 → ISMG 重排 → 自然语言理由生成
-3. **白盒仪表盘**: ISMG 模态权重饼图 + 协同召回置信度热力图
-4. **人类反馈闭环**: 点赞/点踩理由 → DPO 在线偏好对齐
 
 ---
 
@@ -244,38 +184,60 @@ npm run build
 
 ```
 MGRec-main/
-├── README.md                    # 项目说明
-├── requirements.txt             # Python 依赖
-├── train.py                     # 三阶段训练脚本
-├── data_augmentation.py         # 数据增强管线
+├── main.py                         # Stage 2 主训练脚本 (BPR + InfoNCE)
+├── configs/default.yaml            # 默认超参数配置
+├── requirements.txt                # Python 依赖
 │
-├── models/                      # 核心模型代码
-│   ├── __init__.py
-│   ├── ismg.py                  # ISMG 物品自适应门控
-│   ├── dual_stream_lightgcn.py  # 双流 LightGCN
-│   ├── clp.py                   # CLP 协同语言投影器
-│   ├── mgrec.py                 # MGRec 完整模型
-│   └── recall_engine.py         # Faiss 向量检索引擎
+├── models/                         # 核心模型代码
+│   ├── mgrec_model.py              # MGRec 完整模型 (ISMG + Dual-Stream LightGCN)
+│   ├── dora_reranker.py            # DoRA 微调重排器 (Stage 3)
+│   ├── dpo_trainer.py              # DPO 偏好对齐训练器 (Stage 3)
+│   └── recall_engine.py            # Faiss 向量检索引擎
 │
-├── configs/                     # 配置文件
-│   └── default.yaml             # 默认超参数
+├── data/                           # 数据加载
+│   ├── data_loader.py              # 数据加载器 (邻接矩阵/多模态特征)
+│   └── README.md                   # 数据集下载说明
 │
-├── data/                        # 数据集
-│   ├── README.md                # 数据集说明与下载
-│   └── processed/               # 预处理后的数据
+├── utils/                          # 工具函数
+│   ├── parser.py                   # 命令行参数解析
+│   ├── batch_test.py               # 批量评估 (Recall/NDCG/Precision)
+│   ├── metrics.py                  # 评估指标
+│   ├── norm.py                     # 图归一化
+│   └── logging.py                  # 日志工具
 │
-└── sys/                         # 可解释推荐原型系统
-    ├── package.json
-    ├── index.html
-    ├── vite.config.js
-    └── src/
-        ├── App.vue              # 主应用
-        ├── components/
-        │   ├── LeftPersona.vue  # 用户画像面板
-        │   └── RightInspector.vue  # 白盒检查器
-        └── mock/
-            ├── mockDataset.js   # 模拟数据
-            └── mockService.js   # 模拟服务
+├── preprocess/                     # Stage 1: 数据预处理
+│   └── amazon2023/
+│       ├── step1_parse_raw.py      # 解析原始评论
+│       ├── step2_kcore_filter.py   # K-core 过滤 + ID 重映射
+│       ├── step3_cold_start_analysis.py
+│       ├── step4_split_dataset.py  # 训练/验证/测试集切分
+│       ├── step5_extract_item_metadata.py
+│       ├── step6_local_qwen_orchestration.py  # Qwen3-VL 语义增强
+│       └── step7_multimodal_expert_encoding.py # SigLIP/BGE-M3/CLAP 编码
+│
+├── llm_augmentation/               # LLM 增强模块 (可选)
+│   ├── prepare_item_data.py        # 准备物品标题数据
+│   ├── qwen_vl_augmentation.py     # 物品属性增强 (本地模型)
+│   ├── qwen_vl_augmentation_api.py # 物品属性增强 (API 版)
+│   ├── llm_interaction_aug.py      # 交互增强 (去噪+边预测)
+│   ├── llm_user_profile_aug.py     # 用户画像增强
+│   └── encode_features.py          # Sentence-BERT 特征编码
+│
+├── scripts/                        # 运行脚本
+│   ├── run_full_pipeline.sh        # 一键全流程
+│   ├── run_stage1_preprocess.sh    # Stage 1 脚本
+│   ├── run_stage2_graph_recall.sh  # Stage 2 脚本
+│   ├── run_stage3_rerank.sh        # Stage 3 脚本
+│   └── run_llm_augmentation.sh     # LLM 增强脚本
+│
+└── sys/                            # 可解释推荐原型系统 (Vue 3)
+    ├── src/
+    │   ├── App.vue                 # 主应用
+    │   ├── components/
+    │   │   ├── LeftPersona.vue     # 用户画像面板
+    │   │   └── RightInspector.vue  # 白盒检查器
+    │   └── mock/                   # 模拟数据与服务
+    └── package.json
 ```
 
 ---
@@ -309,23 +271,6 @@ MGRec-main/
 
 ---
 
-## 模型权重
-
-训练好的模型权重可通过以下链接下载:
-
-| 数据集 | 阶段 | 链接 |
-|:---|:---|:---|
-| MicroLens | 图召回预训练 | [下载](#) |
-| MicroLens | DoRA SFT | [下载](#) |
-| MicroLens | DPO 对齐 | [下载](#) |
-| Amazon | 图召回预训练 | [下载](#) |
-| Amazon | DoRA SFT | [下载](#) |
-| Amazon | DPO 对齐 | [下载](#) |
-
-> 注: 由于模型权重文件较大 (~8GB), 请通过上述链接单独下载后放置于 `checkpoints/` 目录。
-
----
-
 ## 引用
 
 ```bibtex
@@ -343,34 +288,10 @@ MGRec-main/
 
 - 北京交通大学计算机与信息技术学院
 - 指导教师: 丁丁老师
-- 开源项目: [LightGCN](https://github.com/gusye1234/LightGCN), [LATTICE](https://github.com/CRIPAC-DIG/LATTICE), [MMHCL](https://github.com/HKUDS/MMHCL)
+- 开源项目: [LightGCN](https://github.com/gusye1234/LightGCN), [MMHCL](https://github.com/HKUDS/MMHCL)
 
 ---
 
 ## License
 
-MIT License
-
-```
-MIT License
-
-Copyright (c) 2025 Guo Yijun
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
+MIT License - Copyright (c) 2025 Guo Yijun
