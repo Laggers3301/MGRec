@@ -1,0 +1,77 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+*.egg
+
+# 虚拟环境
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 数据文件 (太大不上传)
+data/raw/
+data/processed/
+*.bin
+*.pt
+*.pth
+*.pkl
+*.h5
+
+# 模型权重
+checkpoints/
+logs/
+wandb/
+*.pt
+best_*.pt
+
+# Node.js (前端)
+node_modules/
+sys/node_modules/
+frontend_demo/node_modules/
+6.可解释性系统/frontend/node_modules/
+*.log
+dist/
+
+# 系统临时文件
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# API Keys (绝不上传)
+.env
+.env.local
+api_keys.txt
+
+# 论文相关 (不放入开源仓库)
+*.docx
+*.doc
+*.pdf
+*.pptx
+*.tex
+毕设论文改版/
+1.论文/
+2.文稿/
+3.开题/
+4.中期/
+5.final paper/
+7.文书/
+8.结题/
+9.发票/
+
+# 临时脚本和文件
+_tmp_*
+_ref_*
+_codex_*
+*_tmp_*
+*.tmp
+search_results*.txt

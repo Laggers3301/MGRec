@@ -1,0 +1,27 @@
+# MGRec 核心依赖
+torch>=2.1.0
+numpy>=1.24.0
+pyyaml>=6.0
+scikit-learn>=1.3.0
+faiss-gpu>=1.7.4          # 或 faiss-cpu (无 GPU 时)
+
+# 多模态编码器
+transformers>=4.39.0
+sentence-transformers>=2.2.0
+
+# LLM 微调
+peft>=0.10.0              # DoRA/LoRA 支持
+trl>=0.8.0                # DPO 训练
+accelerate>=0.28.0
+deepspeed>=0.14.0
+
+# 数据增强 (可选)
+openai>=1.0.0             # MLLM 属性补全
+
+# 系统部署
+fastapi>=0.110.0
+uvicorn>=0.29.0
+
+# 评估
+rouge-score>=0.1.2
+nltk>=3.8.0

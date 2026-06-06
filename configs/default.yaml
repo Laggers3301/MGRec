@@ -1,0 +1,95 @@
+# MGRec 默认超参数配置
+# 基于论文附录 D 完整实验配置
+
+# === 数据集 ===
+data:
+  name: "MicroLens"           # MicroLens | Amazon
+  data_dir: "./data"
+  train_ratio: 0.8
+  val_ratio: 0.1
+  test_ratio: 0.1
+
+# === 多模态编码器 ===
+encoders:
+  vision:
+    name: "siglip"
+    model: "google/siglip-so400m-patch14-384"
+    output_dim: 1152
+  text:
+    name: "bge-m3"
+    model: "BAAI/bge-m3"
+    output_dim: 1024
+  audio:
+    name: "clap"
+    model: "laion/clap-htsat-fused"
+    output_dim: 512
+
+# === ISMG 门控 ===
+ismg:
+  input_dim: 128              # 投影后的统一维度
+  hidden_dim: 512
+  n_modalities: 3             # vision, text, audio
+
+# === 图召回阶段 ===
+graph_recall:
+  embed_dim: 128              # 嵌入维度 d
+  num_layers: 3               # LightGCN 传播层数 L
+  tau: 0.2                    # InfoNCE 温度参数
+  lambda_cl: 0.1              # 对比损失权重
+  bpr_reg: 1.0e-4             # BPR L2 正则化系数
+  optimizer: "adam"
+  lr: 1.0e-3
+  lr_decay: 0.9               # 每 50 epoch 衰减
+  lr_decay_step: 50
+  batch_size: 256
+  max_epochs: 200
+  early_stop_patience: 10     # 验证集 NDCG@20 连续 10 epoch 未提升
+  eval_metric: "ndcg@20"
+
+# === DoRA SFT 阶段 ===
+dora_sft:
+  base_model: "Qwen/Qwen3-VL-7B-Instruct"
+  lora_rank: 16               # DoRA 秩 r
+  magnitude_lr: 5.0e-3        # 幅度系数学习率
+  direction_lr: 2.0e-4        # 方向分量学习率
+  optimizer: "adamw"
+  weight_decay: 0.01
+  warmup_ratio: 0.1
+  micro_batch_size: 4
+  gradient_accumulation_steps: 8
+  num_gpus: 8
+  max_epochs: 3
+
+# === DPO 偏好对齐阶段 ===
+dpo:
+  beta: 0.1                   # DPO 温度
+  lr: 5.0e-5
+  optimizer: "adamw"
+  micro_batch_size: 4
+  gradient_accumulation_steps: 8
+  max_epochs: 2
+
+# === 数据增强 ===
+augmentation:
+  # 高斯语义去噪
+  denoising_sigma: 2.0        # 去噪阈值
+  # 动态增强路由
+  routing_threshold: 0.8      # 仅对 13.7% 模态缺失节点调用 MLLM
+  # 伪交互预测
+  pseudo_edge_topk: 10        # 每个冷启动用户预测的伪交互数
+
+# === 评估 ===
+evaluation:
+  metrics: ["recall@20", "precision@20", "ndcg@20"]
+  llm_eval:
+    enabled: true
+    model: "gpt-4o"
+    alignment_weight: 0.4
+    faithfulness_weight: 0.6
+
+# === 训练环境 ===
+environment:
+  gpus: 8
+  gpu_type: "NVIDIA A4000"
+  pytorch: "2.2.1"
+  cuda: "12.1"

@@ -1,0 +1,26 @@
+{
+  "name": "mgrec-system",
+  "private": true,
+  "version": "1.0.0",
+  "description": "MGRec - 白盒化可解释推荐系统原型",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "echarts": "^6.0.0",
+    "lucide-vue-next": "^0.575.0",
+    "vue": "^3.5.25",
+    "vue-echarts": "^8.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.2.1",
+    "@vitejs/plugin-vue": "^6.0.2",
+    "autoprefixer": "^10.4.24",
+    "postcss": "^8.5.6",
+    "tailwindcss": "^4.2.1",
+    "vite": "^7.3.1"
+  }
+}
